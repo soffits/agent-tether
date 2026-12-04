@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Runs `tether keygen` and `tether bootstrap` into a temp dir with the real
-# tailcat binary and checks the files and output. Needs tailcat on PATH.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,7 +14,6 @@ grep -Eq '^NODEKEY=nodekey:[0-9a-f]{64}$' <<<"$out" || { echo "FAIL: no NODEKEY 
 grep -q '^SSH_PUBKEY=ssh-ed25519 ' <<<"$out" || { echo "FAIL: no SSH_PUBKEY line"; exit 1; }
 [ "$(stat -c %a "$tmp/t" 2>/dev/null || stat -f %Lp "$tmp/t")" = 700 ] || { echo "FAIL: dir not 700"; exit 1; }
 
-# keygen is idempotent: same keys the second time.
 [ "$("$here/scripts/tether" keygen "$tmp/t")" = "$out" ] || { echo "FAIL: keygen not idempotent"; exit 1; }
 
 line=$("$here/scripts/tether" bootstrap "$tmp/t" linux)

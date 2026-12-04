@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Exercises scripts/install-linux.sh install/status/uninstall without touching
-# the real system: systemd tools are stubbed, paths point into a temp dir.
-# Uses the real tailcat binary for key generation (needs network for
-# --fixed-region). This checks the script's logic, not systemd itself.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -56,7 +52,6 @@ grep -q 'systemctl --user enable agent-tether.service' "$calls" || fail "unit no
 grep -q '^ACTIVE=active' <<<"$out" || fail "status after install"
 addr1=$(cat "$dir/address")
 
-# Idempotent: second install keeps the key and address.
 bash "$script" install --client-nodekey "$nk" --authorized-key "ssh-ed25519 AAAAC3Nza test" >/dev/null
 [ "$(cat "$dir/address")" = "$addr1" ] || fail "reinstall changed the address"
 

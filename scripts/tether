@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# tether: agent-side helper for agent-tether.
-# One directory per target machine holds everything for that target:
-#   address                the target's tailcat address (a secret)
-#   os                     linux | macos | windows (default: linux)
-#   remote-dir             the agent's folder on the target, relative to its home
-#                          (default: .config/agent-tether)
-#   client.private.json    the agent's tailcat client key (its nodekey goes into --allow)
-#   client-N.private.json  optional extra client keys, one per simultaneous connection
-#   id_ed25519[.pub]       the agent's SSH key (the .pub goes into authorized_keys)
-#   known_hosts            SSH host keys seen for this target
-# A <target> is a path to such a directory (anything with a "/") or a name
-# looked up in $TETHER_DIR.
 set -euo pipefail
 
 TETHER_DIR="${TETHER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-tether}"
@@ -70,7 +58,6 @@ find_tailcat() {
 	die "tailcat not found; install it (https://github.com/tailscale/tailcat/blob/main/INSTALL.md) or set TETHER_TAILCAT"
 }
 
-# Sets DIR from a <target> argument.
 resolve() {
 	local t=${1:-}
 	[ -n "$t" ] || die "missing <target>"
@@ -114,11 +101,6 @@ client_keys() {
 	done
 }
 
-# Picks a client key that no other tether connection is using and holds a lock
-# on it for as long as this process (or what it execs) lives. The DERP relay
-# routes by node key, so two live connections with the same client key take the
-# route from each other and new dials time out. Without flock (or with one key)
-# it uses the first key.
 acquire_key() {
 	local k name wait
 	client_keys
@@ -157,8 +139,6 @@ sha16() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-16
 }
 
-# Quote a word for the POSIX shell OpenSSH uses to run ProxyCommand,
-# and double "%" for OpenSSH's own token expansion.
 proxy_quote() {
 	local q
 	q=$(printf '%q' "$1")
@@ -168,8 +148,6 @@ proxy_quote() {
 ssh_opts() {
 	local addr alias
 	addr=$(read_address)
-	# One host key alias per address: the temporary bootstrap listener and the
-	# permanent service have different addresses and host keys.
 	alias="tether-$(printf '%s' "$addr" | sha16)"
 	SSH_BASE=(
 		-F /dev/null
@@ -187,21 +165,15 @@ ssh_opts() {
 	SSH_OPTS=("${SSH_BASE[@]}" -i "$DIR/id_ed25519")
 }
 
-# tailcat's SSH server has no SFTP subsystem, so scp needs the legacy protocol
-# (-O) where the client has it. -S makes scp use the same ssh as tether.
 scp_opts() {
 	local ssh_path
 	ssh_path=$(command -v "$SSH" 2>/dev/null || echo "$SSH")
 	SCP_OPTS=(-S "$ssh_path")
-	# scp before OpenSSH 8.7 has no -O, but speaks only the SCP protocol anyway.
 	if ! "$SCP" -O 2>&1 | grep -qiE 'unknown option|illegal option'; then
 		SCP_OPTS=(-O "${SCP_OPTS[@]}")
 	fi
 }
 
-# Runs a command. When the connection could not be opened (ssh exit 255) it
-# says why that usually is: tailcat gives up a dial after 10 seconds, and a
-# machine that is asleep answers only during short wake windows.
 attempt() {
 	local rc=0
 	"$@" || rc=$?
@@ -327,7 +299,6 @@ cmd_run() {
 			powershell -NoProfile -ExecutionPolicy Bypass -File "${rdir//\//\\}\\$(basename "$script")" "$@"
 	else
 		for a in "$@"; do args+=("$(printf '%q' "$a")"); done
-		# bash -s works whatever the login shell is (fish, zsh, sh).
 		attempt run_posix "$script" ${args[@]+"${args[@]}"}
 	fi
 }
@@ -339,8 +310,6 @@ cmd_push() {
 	ssh_opts
 	if [ "$(target_os "$DIR")" = windows ]; then
 		case "$dst" in *"'"*) die "remote path must not contain single quotes" ;; esac
-		# Raw stdin bytes into the file: [Console]::In would decode them with the console
-		# code page (OEM, CP437 on most PCs) and mangle every non-ASCII character.
 		"$SSH" "${SSH_OPTS[@]}" target \
 			"\$o = [IO.File]::Create([Environment]::ExpandEnvironmentVariables('$dst')); try { [Console]::OpenStandardInput().CopyTo(\$o) } finally { \$o.Dispose() }" <"$src"
 	else

@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Exercises scripts/install-macos.sh install/status/uninstall on Linux with
-# stubbed macOS tools (launchctl, dscl, plutil, brew, sudo...), paths pointing
-# into a temp dir. Uses the real tailcat binary for key generation (needs
-# network for --fixed-region). This checks the script's logic, not launchd.
-# shellcheck disable=SC2016 # stub bodies are expanded when the stubs run
+# shellcheck disable=SC2016
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,7 +23,6 @@ stub xattr 'exit 0'
 stub open 'exit 0'
 stub pmset 'exit 0'
 stub visudo 'exit 0'
-# sudo: drop its options and run the command as is.
 stub sudo 'while [ $# -gt 0 ]; do case "$1" in -n|-H) shift ;; -u) shift 2 ;; --) shift; break ;; *) break ;; esac; done; "$@"'
 stub brew 'case "$1" in
 list) [ -e "'"$tmp"'/brew/bin/tailcat" ] ;;
@@ -62,14 +57,12 @@ grep -q '^ACTIVE=running' <<<"$out" || fail "status after install: $(grep ACTIVE
 grep -q 'Full Disk Access' <<<"$out" || fail "no Full Disk Access hint"
 addr1=$(cat "$dir/address")
 
-# Rerun (e.g. after an aborted sudo prompt) keeps the key and the address.
 : >"$calls"
 out=$(bash "$script" install --client-nodekey "$nk" --authorized-key "ssh-ed25519 AAAAC3Nza test" 2>&1) || { echo "$out"; fail "rerun failed"; }
 [ "$(cat "$dir/address")" = "$addr1" ] || fail "rerun changed the address"
 grep -q 'keeping the existing server key' <<<"$out" || fail "rerun did not report the kept key"
 if grep -q 'brew install' "$calls"; then fail "rerun reinstalled tailcat"; fi
 
-# A binary passed with --tailcat must match its checksum and is copied in.
 cp "$real_tailcat" "$tmp/tailcat-darwin"
 if bash "$script" install --client-nodekey "$nk" --tailcat "$tmp/tailcat-darwin" --tailcat-sha256 0000 >/dev/null 2>&1; then fail "checksum mismatch accepted"; fi
 sum=$(shasum -a 256 "$tmp/tailcat-darwin" | awk '{print $1}')

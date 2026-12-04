@@ -91,12 +91,11 @@ TAILCAT_BIN=""
 as_user() {
 	if [ "$IS_ROOT" -eq 1 ]; then sudo -H -u "$TUSER" -- "$@"; else "$@"; fi
 }
-# The first call asks for the password; sudo remembers it for the next ones.
 as_root() {
 	if [ "$IS_ROOT" -eq 1 ]; then "$@"; else sudo "$@"; fi
 }
 write_as_user() {
-	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
+	# shellcheck disable=SC2016
 	as_user sh -c 'umask 077; cat > "$1"' sh "$1"
 }
 
@@ -111,9 +110,6 @@ brew_bin() {
 	return 1
 }
 
-# Homebrew's tailcat first (GitHub releases have no macOS build). A binary
-# passed with --tailcat (e.g. cross-built from a release tag) is checked and
-# copied into the agent folder so the service never depends on a download.
 find_tailcat() {
 	local brew got
 	if [ -n "$TAILCAT_SRC" ]; then
@@ -124,7 +120,7 @@ find_tailcat() {
 		fi
 		TAILCAT_BIN=$DIR/bin/tailcat
 		as_user mkdir -p "$DIR/bin"
-		# shellcheck disable=SC2016 # $1 and $2 are expanded by the inner sh
+		# shellcheck disable=SC2016
 		as_user sh -c 'cat "$1" > "$2" && chmod 755 "$2"' sh "$TAILCAT_SRC" "$TAILCAT_BIN"
 		xattr -c "$TAILCAT_BIN" 2>/dev/null || true
 		return
@@ -279,8 +275,6 @@ do_install() {
 do_status() {
 	local addr="" state
 	[ -s "$DIR/address" ] && addr=$(tr -d '\r\n' <"$DIR/address")
-	# launchctl print on a system service needs root; without a cached sudo
-	# login, status says so instead of asking for the password.
 	if [ "$IS_ROOT" -eq 1 ]; then
 		state=$(launchctl print "system/$SERVICE" 2>/dev/null | awk -F' = ' '/^\tstate = /{print $2; exit}')
 	elif sudo -n true 2>/dev/null; then
@@ -313,7 +307,6 @@ do_uninstall() {
 	log "removed $PLIST and $DIR"
 	log "stopping $SERVICE; an agent connected through it is disconnected now"
 	log "uninstall finished $(date)"
-	# Last step: bootout ends any session that runs through the service.
 	as_root launchctl bootout "system/$SERVICE" 2>/dev/null || true
 }
 

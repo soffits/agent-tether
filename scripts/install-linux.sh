@@ -81,7 +81,6 @@ RUNTIME=/run/user/$TUID
 LOGFILE=$THOME/$SERVICE-uninstall.log
 SLEEP_TARGETS=(sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target)
 
-# Run a command as the target user.
 as_user() {
 	if [ "$(id -u)" -eq "$TUID" ]; then
 		"$@"
@@ -92,19 +91,15 @@ as_user() {
 	fi
 }
 
-# Write stdin to a file owned by the target user, mode 600.
 write_as_user() {
-	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
+	# shellcheck disable=SC2016
 	as_user sh -c 'umask 077; cat > "$1"' sh "$1"
 }
 
-# systemctl --user for the target user, also from SSH or root where the
-# session environment is missing.
 user_systemctl() {
 	as_user env XDG_RUNTIME_DIR="$RUNTIME" DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME/bus" systemctl --user "$@"
 }
 
-# Run a command as root: directly, or with passwordless sudo if available.
 as_root() {
 	if [ "$IS_ROOT" -eq 1 ]; then
 		"$@"
@@ -125,8 +120,6 @@ find_tailcat() {
 	local c
 	for c in "$(command -v tailcat 2>/dev/null || true)" /usr/bin/tailcat /usr/local/bin/tailcat "$THOME/.local/bin/tailcat" "$THOME/go/bin/tailcat"; do
 		if [ -n "$c" ] && [ -x "$c" ]; then
-			# Keep the path as found: version-manager shims (mise, asdf) are
-			# symlinks that break when resolved.
 			TAILCAT_BIN=$c
 			break
 		fi
@@ -199,7 +192,6 @@ WantedBy=default.target
 EOF
 	log "wrote $UNIT"
 
-	# Linger starts the user's service manager at boot, without a login.
 	if [ "$(loginctl show-user "$TUSER" --property=Linger --value 2>/dev/null || true)" != yes ]; then
 		if as_root loginctl enable-linger "$TUSER" 2>/dev/null || loginctl enable-linger "$TUSER" 2>/dev/null; then
 			as_user touch "$DIR/linger-enabled-by-installer"
@@ -269,8 +261,6 @@ do_uninstall() {
 		local a
 		for a in "${ORIG_ARGS[@]}"; do [ "$a" = --detach ] || args+=("$a"); done
 		[ "$IS_ROOT" -eq 1 ] && chown "$TUSER" "$copy"
-		# A transient unit of its own survives the service being stopped; a plain
-		# background process would be killed with the service's cgroup.
 		user_systemctl --version >/dev/null
 		as_user env XDG_RUNTIME_DIR="$RUNTIME" DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME/bus" \
 			systemd-run --user --collect --unit="$SERVICE-uninstall" --on-active=5 \
@@ -304,7 +294,6 @@ do_uninstall() {
 	user_systemctl daemon-reload 2>/dev/null || true
 	log "stopping $SERVICE; an agent connected through it is disconnected now"
 	log "uninstall finished $(date)"
-	# Last step: stopping the service ends any session that runs through it.
 	case "$0" in /tmp/agent-tether-uninstall.*) rm -f "$0" ;; esac
 	user_systemctl stop "$SERVICE.service" 2>/dev/null || true
 }

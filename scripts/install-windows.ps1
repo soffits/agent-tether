@@ -60,8 +60,6 @@ function Write-TetherLog([string]$Message) {
     Write-Output "agent-tether: $Message"
 }
 
-# Native commands write progress to stderr; Windows PowerShell 5.1 turns that into
-# errors when $ErrorActionPreference is Stop, so relax it around native calls.
 function Invoke-Native([string]$Exe, [string[]]$Arguments) {
     $saved = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -78,7 +76,6 @@ function Find-Tailcat {
         if (-not (Test-Path -LiteralPath $Tailcat)) { throw "not found: $Tailcat" }
         return (Resolve-Path -LiteralPath $Tailcat).Path
     }
-    # Prefer Scoop's stable "current" path over its shim.
     $scoopExe = Join-Path $env:USERPROFILE 'scoop\apps\tailcat\current\tailcat.exe'
     if (Test-Path -LiteralPath $scoopExe) { return $scoopExe }
     $cmd = Get-Command tailcat.exe -ErrorAction SilentlyContinue
@@ -91,8 +88,6 @@ function Write-TextFile([string]$Path, [string[]]$Lines) {
     [System.IO.File]::WriteAllLines($Path, $Lines, $utf8NoBom)
 }
 
-# Current AC timeouts (seconds) of a sleep setting; the last two hex values that
-# powercfg prints are the AC and DC indexes, whatever the display language.
 function Get-AcTimeout([string]$Setting) {
     $text = (powercfg /query SCHEME_CURRENT SUB_SLEEP $Setting) -join "`n"
     $hex = [regex]::Matches($text, '0x[0-9a-fA-F]{8}')
@@ -130,7 +125,6 @@ function Install-Tether {
         Write-TetherLog "created server key $Key"
     }
 
-    # Absolute key path: under S4U the profile environment can differ.
     $keyArg = $Key
     if (-not $KeyIsPath) { $keyArg = Join-Path $env:APPDATA "tailcat\keys\$Key.private.json" }
     $allow = $ClientNodeKey -join ','
@@ -236,7 +230,6 @@ function Uninstall-Tether {
             Write-TetherLog "deleted $Key"
         }
 
-        # Remember the listener processes before the task goes away.
         $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'tailcat.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Key) })
         if (Get-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue) {
@@ -255,7 +248,6 @@ function Uninstall-Tether {
     } finally {
         Stop-Transcript | Out-Null
     }
-    # Last step: a running tailcat.exe ends the session that carries this script.
     foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
     if ($PSCommandPath -like (Join-Path $env:TEMP "$ServiceName-uninstall.ps1")) {
         Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
