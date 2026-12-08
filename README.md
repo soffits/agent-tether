@@ -116,7 +116,8 @@ use your login shell; Windows sessions use PowerShell.
 
 Each connection that is open at the same time needs its own client key, because the relay
 routes by node key and two connections sharing one take the route from each other.
-`tether` picks a free key from the target's pool and locks it while the connection lasts.
+`tether` picks a free key from the target's pool and locks it while the connection lasts;
+when none is free the connection waits for one, so with a single key connections queue.
 
 ## Security model
 

@@ -105,7 +105,7 @@ acquire_key() {
 	local k name wait
 	client_keys
 	KEY=${KEYS[0]}
-	if [ ${#KEYS[@]} -eq 1 ] || [ "${BASH_VERSINFO[0]}" -lt 4 ] || ! command -v flock >/dev/null 2>&1; then
+	if [ "${BASH_VERSINFO[0]}" -lt 4 ] || ! command -v flock >/dev/null 2>&1; then
 		return 0
 	fi
 	mkdir -p "$DIR/locks"
@@ -241,6 +241,9 @@ cmd_proxy() {
 	need_dir "${1:-}"
 	addr=$(read_address)
 	acquire_key
+	if command -v setpriv >/dev/null 2>&1; then
+		exec setpriv --pdeathsig TERM "$TAILCAT" --key="$KEY" "$addr" 22
+	fi
 	exec "$TAILCAT" --key="$KEY" "$addr" 22
 }
 
