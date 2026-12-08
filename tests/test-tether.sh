@@ -61,6 +61,17 @@ wait "$p1" "$p2"
 [ "$(grep -c ' 22$' "$log")" = 2 ] || fail "proxies did not dial"
 [ "$(grep ' 22$' "$log" | sort -u | wc -l)" = 2 ] || fail "two proxies shared a client key: $(cat "$log")"
 
+"$tether" keygen m2 >/dev/null
+"$tether" set-address m2 tcSINGLE >/dev/null
+: >"$log"
+start=$SECONDS
+"$tether" proxy m2 & p1=$!
+sleep 0.5
+"$tether" proxy m2 & p2=$!
+wait "$p1" "$p2"
+[ "$(grep -c ' tcSINGLE 22$' "$log")" = 2 ] || fail "single-key proxies did not both dial: $(cat "$log")"
+[ $((SECONDS - start)) -ge 4 ] || fail "two proxies on one key ran at the same time"
+
 : >"$log"
 "$tether" forward m1 tcOTHER 18080:8080 & p1=$!
 sleep 0.5

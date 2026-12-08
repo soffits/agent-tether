@@ -90,9 +90,12 @@ Why several client keys: the DERP relay routes by node key, so two connections o
 same time with the same client key take the route from each other, and new dials time out
 while the target is fine. `tether` gives each live connection its own key from the pool
 (`client.private.json`, `client-2.private.json`, ...) and holds a lock on it while the
-connection lasts (needs `flock`, which Linux has; elsewhere it uses the first key). One key
-is enough if you never run two connections at once. Every key in the pool goes into the
-target's `--allow` list.
+connection lasts (needs `flock`, which Linux has; elsewhere it uses the first key). When
+every key is taken, a new connection waits up to about a minute for one to free up, so with
+a single key concurrent connections queue instead of colliding; a pool lets them run side
+by side. On Linux the tailcat client is tied to its ssh (`setpriv --pdeathsig`), so a
+killed ssh never leaves an orphaned client holding the key's route. Every key in the pool
+goes into the target's `--allow` list.
 
 ## Step 4: the one-time elevated bootstrap (the only step the user does)
 
