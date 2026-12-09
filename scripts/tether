@@ -245,7 +245,7 @@ mux_call() {
 		rm -f "$MARK"
 		rc=0
 		"$@" || rc=$?
-		if [ "$rc" -ne 255 ] || [ ! -e "$MARK" ]; then return "$rc"; fi
+		if [ ! -e "$MARK" ]; then return "$rc"; fi
 	done
 	return "$rc"
 }
