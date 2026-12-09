@@ -75,6 +75,28 @@ line=call; for a in "\$@"; do line+=" [\$a]"; done; echo "\$line" >> "$log"
 case "\$*" in *sleep*) sleep 3 ;; esac
 echo ok
 EOF
+cat >"$tmp/bin/scp" <<EOF
+#!/bin/bash
+[ \$# -eq 1 ] && exit 1
+args=("\$@")
+cp="" proxy=""
+for ((i = 0; i < \${#args[@]}; i++)); do
+	if [ "\${args[i]}" = -o ]; then
+		o=\${args[i + 1]}
+		case "\$o" in
+		ControlPath=*) [ -n "\$cp" ] || cp=\${o#ControlPath=} ;;
+		ProxyCommand=*) [ -n "\$proxy" ] || proxy=\${o#ProxyCommand=} ;;
+		esac
+	fi
+done
+if [ ! -e "\$cp" ] || [ -e "$tmp/vanish" ]; then
+	rm -f "$tmp/vanish" "\$cp"
+	if [ -s "\$cp.tun" ]; then kill "\$(cat "\$cp.tun")" 2>/dev/null || true; fi
+	if [ -n "\$proxy" ]; then sh -c "\$proxy" || true; fi
+	exit 1
+fi
+line=scp; for a in "\$@"; do line+=" [\$a]"; done; echo "\$line" >> "$log"
+EOF
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" TETHER_DIR="$tmp/targets"
 unset TETHER_MUX TETHER_MUX_IDLE
@@ -124,6 +146,13 @@ echo busy >"$tmp/vanish"
 : >"$log"
 [ "$("$tether" ssh m1 date </dev/null 2>/dev/null)" = ok ] || fail "call after the master vanished"
 [ "$(grep -c '^master' "$log")" = 1 ] || fail "a vanished master was not replaced exactly once: $(cat "$log")"
+
+echo busy >"$tmp/vanish"
+: >"$log"
+echo data >"$tmp/f.txt"
+"$tether" scp m1 "$tmp/f.txt" target:/tmp/f.txt || fail "scp after the master vanished"
+[ "$(grep -c '^master' "$log")" = 1 ] || fail "scp did not reopen the master once: $(cat "$log")"
+grep -q '^scp .*\[target:/tmp/f.txt\]' "$log" || fail "scp did not run after the retry: $(cat "$log")"
 
 "$tether" ssh m1 'sleep 1' >/dev/null </dev/null &
 long=$!
