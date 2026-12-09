@@ -86,6 +86,22 @@ printf 'echo hi\n' >"$tmp/s.sh"
 "$tether" run m1 "$tmp/s.sh" 'a b' >/dev/null
 grep -qF '[bash -s -- a\ b]' "$log" || fail "posix run: $(cat "$log")"
 
+: >"$log"
+rm -f "$tmp/ssh-stdin"
+"$tether" spawn m1 --log '/tmp/my log' -- sleep 30 'a b' >/dev/null
+grep -qF '[bash -s -- /tmp/my\ log sleep 30 a\ b]' "$log" || fail "spawn command: $(cat "$log")"
+grep -q 'setsid' "$tmp/ssh-stdin" || fail "spawn sent no script"
+if out=$("$tether" spawn m1 2>&1); then fail "spawn without a command succeeded"; fi
+case "$out" in *usage*) ;; *) fail "spawn without a command said: $out" ;; esac
+if command -v setsid >/dev/null 2>&1 || command -v perl >/dev/null 2>&1; then
+	out=$(bash -s -- "$tmp/job.log" sleep 30 <"$tmp/ssh-stdin") || fail "spawn script: $out"
+	pid=${out##* }
+	[ "$(ps -o sid= -p "$pid" | tr -d ' ')" = "$pid" ] || fail "spawned job is not in its own session"
+	kill "$pid"
+	if bash -s -- /dev/null /nonexistent/cmd <"$tmp/ssh-stdin" 2>"$tmp/err"; then fail "a job that cannot start was reported as started"; fi
+	grep -q 'ended within a second' "$tmp/err" || fail "no warning for a job that ended at once: $(cat "$tmp/err")"
+fi
+
 echo windows >"$TETHER_DIR/m1/os"
 echo .config/me >"$TETHER_DIR/m1/remote-dir"
 printf 'Write-Output hi\n' >"$tmp/x.ps1"
@@ -97,6 +113,14 @@ grep -qF "[$tmp/x.ps1] [target:.config/me/run/x.ps1]" "$log" || fail "script not
 grep '^scp' "$log" | grep -qF '[-O]' || fail "scp without -O (tailcat has no SFTP)"
 grep -qF '[powershell] [-NoProfile] [-ExecutionPolicy] [Bypass] [-File] [.config\me\run\x.ps1] [-Flag] [1]' "$log" ||
 	fail "windows run command: $(grep '^ssh' "$log" | tail -1)"
+
+: >"$log"
+"$tether" spawn m1 --log 'C:\logs\j.txt' -- tool.exe "a b" "it's" >/dev/null
+call=$(grep '^ssh' "$log" | tail -1)
+for want in "FilePath = 'tool.exe'" "ArgumentList = @('\"a b\"', 'it''s')" "RedirectStandardOutput = 'C:\logs\j.txt'" \
+	"RedirectStandardError = 'C:\logs\j.txt.err'" "Start-Process @o"; do
+	grep -qF -- "$want" <<<"$call" || fail "windows spawn lacks $want: $call"
+done
 
 printf '#!/bin/bash\necho "\xc3\xa0 P\xc3\xa9kin, r\xc3\xa9p\xc3\xa9ter \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x8e\x89"\n' >"$tmp/utf8.sh"
 for os in linux windows; do

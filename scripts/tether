@@ -26,6 +26,10 @@ Usage: tether <command> <target> [args...]
                                to <remote-dir>/run first
   push <target> <local> <remote>
                                copy one local file to a remote path through stdin, byte for byte
+  spawn <target> [--log FILE] -- <command> [args...]
+                               start a job on the target in its own session, detached from
+                               the call, output appended to FILE (default: discarded); prints
+                               its pid and fails if the job ends within a second
   scp <target> [scp args...]   scp through the tether; name the remote side "target:"
   forward <target> <address> <local:remote>...
                                tailcat forward to another tailcat server (an address that
@@ -459,6 +463,75 @@ cmd_run() {
 	fi
 }
 
+spawn_script() {
+	cat <<'EOF'
+log=$1
+shift
+if command -v setsid >/dev/null 2>&1; then
+	setsid "$@" </dev/null >>"$log" 2>&1 &
+elif command -v perl >/dev/null 2>&1; then
+	perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@" </dev/null >>"$log" 2>&1 &
+elif command -v python3 >/dev/null 2>&1; then
+	python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" </dev/null >>"$log" 2>&1 &
+else
+	echo "tether spawn: the target has none of setsid, perl and python3" >&2
+	exit 1
+fi
+pid=$!
+sleep 1
+if ! kill -0 "$pid" 2>/dev/null; then
+	echo "tether spawn: the job ended within a second (see $log)" >&2
+	exit 1
+fi
+echo "spawned pid $pid"
+EOF
+}
+
+spawn_posix() {
+	spawn_script | "$SSH" "${SSH_OPTS[@]}" target "bash -s -- $*"
+}
+
+ps_quote() {
+	local q="'"
+	printf "'%s'" "${1//$q/$q$q}"
+}
+
+spawn_powershell() {
+	local log=$1 exe=$2 a list=""
+	shift 2
+	for a in "$@"; do
+		case $a in *[[:space:]]*) a="\"$a\"" ;; esac
+		list="$list${list:+, }$(ps_quote "$a")"
+	done
+	printf '%s' "\$o = @{FilePath = $(ps_quote "$exe"); WindowStyle = 'Hidden'; PassThru = \$true}; "
+	if [ -n "$list" ]; then printf '%s' "\$o.ArgumentList = @($list); "; fi
+	if [ -n "$log" ]; then
+		printf '%s' "\$o.RedirectStandardOutput = $(ps_quote "$log"); \$o.RedirectStandardError = $(ps_quote "$log.err"); "
+	fi
+	printf '%s' "\$p = Start-Process @o; Start-Sleep 1; if (\$p.HasExited) { [Console]::Error.WriteLine('tether spawn: the job ended within a second'); exit 1 }; Write-Output \"spawned pid \$(\$p.Id)\""
+}
+
+cmd_spawn() {
+	local log="" a args=()
+	need_dir "${1:-}"
+	shift
+	if [ "${1:-}" = --log ]; then
+		[ -n "${2:-}" ] || die "--log needs a file"
+		log=$2
+		shift 2
+	fi
+	if [ "${1:-}" = -- ]; then shift; fi
+	[ $# -gt 0 ] || die "usage: tether spawn <target> [--log FILE] -- <command> [args...]"
+	ssh_opts
+	if [ "$(target_os "$DIR")" = windows ]; then
+		attempt "$SSH" "${SSH_OPTS[@]}" target "$(spawn_powershell "$log" "$@")"
+	else
+		args=("$(printf '%q' "${log:-/dev/null}")")
+		for a in "$@"; do args+=("$(printf '%q' "$a")"); done
+		attempt spawn_posix "${args[@]}"
+	fi
+}
+
 cmd_push() {
 	local src=${2:-} dst=${3:-}
 	need_dir "${1:-}"
@@ -580,6 +653,7 @@ main() {
 	proxy) cmd_proxy "$@" ;;
 	ssh) cmd_ssh "$@" ;;
 	run) cmd_run "$@" ;;
+	spawn) cmd_spawn "$@" ;;
 	push) cmd_push "$@" ;;
 	scp) cmd_scp "$@" ;;
 	forward) cmd_forward "$@" ;;
