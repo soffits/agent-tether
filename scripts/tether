@@ -5,6 +5,7 @@ TETHER_DIR="${TETHER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-tether}"
 SSH="${TETHER_SSH:-ssh}"
 SCP="${TETHER_SCP:-scp}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+MUX_IDLE="${TETHER_MUX_IDLE:-300}"
 
 usage() {
 	cat <<'EOF'
@@ -17,6 +18,7 @@ Usage: tether <command> <target> [args...]
                                one-time command the user pastes on the target
   set-address <target> <addr>  save the target's tailcat address
   ssh <target> [command...]    run a command on the target (no command: interactive shell)
+                               every call is a channel on one shared connection per target
   run <target> [--with FILE]... <script> [args...]
                                run a local script on the target: bash -s on Linux and
                                macOS; on Windows the .ps1 is copied to <remote-dir>/run
@@ -29,6 +31,7 @@ Usage: tether <command> <target> [args...]
                                tailcat forward to another tailcat server (an address that
                                accepts the same client keys) using a free client key of the
                                target, held while it runs
+  stop <target>                close the shared connection now (commands running on it end)
   ping <target>                tailcat ping with the agent's client key
   check <target>               positive and negative connection tests
   list                         targets saved in $TETHER_DIR
@@ -40,6 +43,8 @@ Usage: tether <command> <target> [args...]
 Environment:
   TETHER_DIR      where target names are looked up
   TETHER_ADDRESS  overrides <target>/address for one call
+  TETHER_MUX      0 turns sharing off: one connection per call (sharing needs bash 4 and flock)
+  TETHER_MUX_IDLE seconds the shared connection stays open with nothing running (default 300)
   TETHER_TAILCAT, TETHER_SSH, TETHER_SCP override the programs used
 EOF
 }
@@ -101,15 +106,18 @@ client_keys() {
 	done
 }
 
+have_flock() {
+	[ "${BASH_VERSINFO[0]}" -ge 4 ] && command -v flock >/dev/null 2>&1
+}
+
 acquire_key() {
-	local k name wait
+	local k name wait waits="0 1 5 10 20 40"
 	client_keys
 	KEY=${KEYS[0]}
-	if [ "${BASH_VERSINFO[0]}" -lt 4 ] || ! command -v flock >/dev/null 2>&1; then
-		return 0
-	fi
+	have_flock || return 0
 	mkdir -p "$DIR/locks"
-	for wait in 0 5 10 20 40; do
+	if [ "${1:-}" = nowait ]; then waits=0; fi
+	for wait in $waits; do
 		sleep "$wait"
 		for k in "${KEYS[@]}"; do
 			name=$(basename "$k" .private.json)
@@ -121,7 +129,8 @@ acquire_key() {
 			exec {LOCK_FD}>&-
 		done
 	done
-	die "every client key in $DIR is in use"
+	if [ "${1:-}" = nowait ]; then return 1; fi
+	die "every client key in $DIR is in use (running commands or a tunnel hold them; \"tether stop\" closes the shared connection)"
 }
 
 release_key() {
@@ -145,10 +154,130 @@ proxy_quote() {
 	printf '%s' "${q//%/%%}"
 }
 
+mux_on() {
+	[ "${TETHER_MUX:-1}" != 0 ] && have_flock
+}
+
+mux_paths() {
+	MUX=$DIR/mux
+	if [ ${#MUX} -gt 70 ]; then
+		MUX=/tmp/tether-$(id -u)/$(printf '%s' "$DIR" | sha16)
+	fi
+	(umask 077 && mkdir -p "$MUX")
+	[ -O "$MUX" ] || die "$MUX belongs to someone else"
+	SOCK=$MUX/s
+}
+
+mux_ssh() {
+	"$SSH" -F /dev/null -o "ControlPath=${SOCK//%/%%}" "$@" target >/dev/null 2>&1
+}
+
+mux_alive() {
+	mux_ssh -O check
+}
+
+mux_close() {
+	local i
+	mux_ssh -O exit || true
+	for i in $(seq 1 20); do
+		[ -e "$SOCK" ] || return 0
+		sleep 0.25
+	done
+}
+
+mux_start() {
+	local rc=0
+	: >"$DIR/tunnel.log"
+	rm -f "$SOCK" "$SOCK".*
+	"$SSH" "${SSH_MASTER[@]}" -fN target {SETUP_FD}>&- {ACTIVE_FD}>&- || rc=$?
+	if [ "$rc" -eq 0 ] && ! mux_alive; then rc=255; fi
+	if [ "$rc" -ne 0 ]; then
+		: >"$MUX/failed"
+		tail -n 3 "$DIR/tunnel.log" 2>/dev/null | sed 's/^/tether: tailcat: /' >&2 || true
+		return "$rc"
+	fi
+	rm -f "$MUX/failed"
+}
+
+mux_open() {
+	local wait=$MUX/wait.$$ rc=0
+	: >"$wait"
+	exec {SETUP_FD}>"$MUX/setup.lock"
+	if ! flock -w 150 "$SETUP_FD"; then
+		echo "tether: gave up waiting for another call to open the tunnel" >&2
+		rc=1
+	elif mux_alive; then
+		:
+	elif [ "$MUX/failed" -nt "$wait" ]; then
+		echo "tether: the tunnel did not open a moment ago for another call either" >&2
+		rc=255
+	else
+		mux_start || rc=$?
+	fi
+	exec {SETUP_FD}>&-
+	rm -f "$wait"
+	return "$rc"
+}
+
+mux_setup() {
+	local proxy
+	case "$MUX_IDLE" in "" | *[!0-9]* | 0) die "TETHER_MUX_IDLE must be a number of seconds" ;; esac
+	mux_paths
+	MARK=$MUX/miss.$$
+	trap 'rm -f "$MARK" "$MUX/wait.$$"' EXIT
+	exec {ACTIVE_FD}>"$MUX/active.lock"
+	flock -s -w 30 "$ACTIVE_FD" || die "gave up waiting for another call to finish closing the tunnel"
+	proxy="$(proxy_quote "$SELF") proxy $(proxy_quote "$DIR")"
+	SSH_MASTER=(-o "ProxyCommand=$proxy master" "${SSH_DIRECT[@]}"
+		-o ControlMaster=yes -o "ControlPath=${SOCK//%/%%}" -o "ControlPersist=$MUX_IDLE")
+	SSH_OPTS=(-o ControlMaster=no -o "ControlPath=${SOCK//%/%%}"
+		-o "ProxyCommand=$(proxy_quote "$SELF") miss $(proxy_quote "$MARK")" "${SSH_DIRECT[@]}")
+}
+
+mux_call() {
+	local rc=0
+	if [ -z "${MARK:-}" ]; then
+		"$@"
+		return
+	fi
+	for _ in 1 2 3; do
+		mux_alive || mux_open || return $?
+		rm -f "$MARK"
+		rc=0
+		"$@" || rc=$?
+		if [ "$rc" -ne 255 ] || [ ! -e "$MARK" ]; then return "$rc"; fi
+	done
+	return "$rc"
+}
+
+free_idle_tunnel() {
+	local fd
+	mux_on || return 0
+	mux_paths
+	mux_alive || return 0
+	exec {fd}>"$MUX/active.lock"
+	if flock -n -x "$fd"; then
+		mux_close
+		exec {fd}>&-
+		return 0
+	fi
+	exec {fd}>&-
+	return 1
+}
+
+take_key() {
+	if free_idle_tunnel; then
+		acquire_key
+	else
+		acquire_key nowait || die "running commands hold every client key through the shared connection; try again when they finish"
+	fi
+}
+
 ssh_opts() {
 	local addr alias
 	addr=$(read_address)
 	alias="tether-$(printf '%s' "$addr" | sha16)"
+	MARK=""
 	SSH_BASE=(
 		-F /dev/null
 		-o IdentitiesOnly=yes
@@ -162,7 +291,9 @@ ssh_opts() {
 		-o LogLevel=ERROR
 		-o "ProxyCommand=$(proxy_quote "$SELF") proxy $(proxy_quote "$DIR")"
 	)
-	SSH_OPTS=("${SSH_BASE[@]}" -i "$DIR/id_ed25519")
+	SSH_DIRECT=("${SSH_BASE[@]}" -i "$DIR/id_ed25519")
+	SSH_OPTS=("${SSH_DIRECT[@]}")
+	if mux_on; then mux_setup; fi
 }
 
 scp_opts() {
@@ -176,9 +307,9 @@ scp_opts() {
 
 attempt() {
 	local rc=0
-	"$@" || rc=$?
+	mux_call "$@" || rc=$?
 	if [ "$rc" -eq 255 ]; then
-		echo "tether: could not open the connection; if the target was idle it may have been asleep (see \"Flaky dials\" in SKILL.md)" >&2
+		echo "tether: could not open the connection; if the target was idle it may have been asleep, so retry a few seconds apart (see \"Flaky dials\" in SKILL.md)" >&2
 	fi
 	return "$rc"
 }
@@ -236,11 +367,32 @@ cmd_set_address() {
 	echo "saved $DIR/address"
 }
 
+cmd_miss() {
+	: >"${1:-/dev/null}"
+	exit 1
+}
+
+cmd_stop() {
+	need_dir "${1:-}"
+	mux_on || die "sharing is off (TETHER_MUX=0, or no bash 4 / flock)"
+	mux_paths
+	if mux_alive; then
+		mux_close
+		echo "closed the shared connection to $(basename "$DIR")"
+	else
+		echo "no shared connection to $(basename "$DIR")"
+	fi
+}
+
 cmd_proxy() {
 	local addr
 	need_dir "${1:-}"
 	addr=$(read_address)
 	acquire_key
+	if [ "${2:-}" = master ]; then
+		exec 2>>"$DIR/tunnel.log"
+		exec "$TAILCAT" --key="$KEY" "$addr" 22
+	fi
 	if command -v setpriv >/dev/null 2>&1; then
 		exec setpriv --pdeathsig TERM "$TAILCAT" --key="$KEY" "$addr" 22
 	fi
@@ -252,7 +404,8 @@ cmd_ssh() {
 	shift
 	ssh_opts
 	if [ $# -eq 0 ]; then
-		exec "$SSH" "${SSH_OPTS[@]}" -t target
+		attempt "$SSH" "${SSH_OPTS[@]}" -t target
+		return
 	fi
 	attempt "$SSH" "${SSH_OPTS[@]}" target "$@"
 }
@@ -313,10 +466,10 @@ cmd_push() {
 	ssh_opts
 	if [ "$(target_os "$DIR")" = windows ]; then
 		case "$dst" in *"'"*) die "remote path must not contain single quotes" ;; esac
-		"$SSH" "${SSH_OPTS[@]}" target \
+		attempt "$SSH" "${SSH_OPTS[@]}" target \
 			"\$o = [IO.File]::Create([Environment]::ExpandEnvironmentVariables('$dst')); try { [Console]::OpenStandardInput().CopyTo(\$o) } finally { \$o.Dispose() }" <"$src"
 	else
-		"$SSH" "${SSH_OPTS[@]}" target "cat > $(printf '%q' "$dst")" <"$src"
+		attempt "$SSH" "${SSH_OPTS[@]}" target "cat > $(printf '%q' "$dst")" <"$src"
 	fi
 	echo "pushed $src -> $dst"
 }
@@ -334,7 +487,7 @@ cmd_forward() {
 	need_dir "${1:-}"
 	[ -n "$addr" ] && [ $# -ge 3 ] || die "usage: tether forward <target> <address> <local:remote>..."
 	shift 2
-	acquire_key
+	take_key
 	exec "$TAILCAT" --key="$KEY" forward "$addr" "$@"
 }
 
@@ -342,45 +495,55 @@ cmd_ping() {
 	local addr
 	need_dir "${1:-}"
 	addr=$(read_address)
-	acquire_key
+	take_key
 	"$TAILCAT" --key="$KEY" ping "$addr"
 }
 
 cmd_check() {
-	local addr fails=0 tmp out
+	local addr fails=0 tmp out busy=0
 	need_dir "${1:-}"
 	addr=$(read_address)
-	acquire_key
-	if "$TAILCAT" --key="$KEY" ping --timeout=20s "$addr" >/dev/null 2>&1; then
-		echo "PASS ping with the agent's client key"
+	free_idle_tunnel || true
+	if acquire_key nowait; then
+		if "$TAILCAT" --key="$KEY" ping --timeout=20s "$addr" >/dev/null 2>&1; then
+			echo "PASS ping with the agent's client key"
+		else
+			echo "FAIL ping with the agent's client key"; fails=$((fails + 1))
+		fi
+		release_key
 	else
-		echo "FAIL ping with the agent's client key"; fails=$((fails + 1))
+		busy=1
+		echo "SKIP ping with the agent's client key (running commands hold every key)"
 	fi
-	release_key
 	if "$TAILCAT" --key=new ping --timeout=8s "$addr" >/dev/null 2>&1; then
 		echo "FAIL a fresh, unknown client key got an answer (is --allow set?)"; fails=$((fails + 1))
 	else
 		echo "PASS a fresh, unknown client key is ignored"
 	fi
 	ssh_opts
+	if [ "$busy" -eq 0 ]; then SSH_OPTS=("${SSH_DIRECT[@]}"); MARK=""; fi
 	if [ "$(target_os "$DIR")" = windows ]; then
-		out=$("$SSH" "${SSH_OPTS[@]}" target 'Write-Output tether-ok' 2>/dev/null || true)
+		out=$(mux_call "$SSH" "${SSH_OPTS[@]}" target 'Write-Output tether-ok' 2>/dev/null || true)
 	else
-		out=$("$SSH" "${SSH_OPTS[@]}" target 'echo tether-ok' 2>/dev/null || true)
+		out=$(mux_call "$SSH" "${SSH_OPTS[@]}" target 'echo tether-ok' 2>/dev/null || true)
 	fi
 	if [ "$(printf '%s' "$out" | tr -d '\r')" = tether-ok ]; then
 		echo "PASS SSH login with the agent's SSH key"
 	else
 		echo "FAIL SSH login with the agent's SSH key"; fails=$((fails + 1))
 	fi
-	tmp=$(mktemp -d)
-	ssh-keygen -q -t ed25519 -N '' -f "$tmp/k"
-	if "$SSH" "${SSH_BASE[@]}" -i "$tmp/k" target 'exit 0' >/dev/null 2>&1; then
-		echo "FAIL SSH login with an unknown SSH key was accepted"; fails=$((fails + 1))
+	if [ "$busy" -eq 1 ]; then
+		echo "SKIP SSH login with an unknown SSH key (running commands hold every key)"
 	else
-		echo "PASS SSH login with an unknown SSH key is refused"
+		tmp=$(mktemp -d)
+		ssh-keygen -q -t ed25519 -N '' -f "$tmp/k"
+		if "$SSH" "${SSH_BASE[@]}" -i "$tmp/k" target 'exit 0' >/dev/null 2>&1; then
+			echo "FAIL SSH login with an unknown SSH key was accepted"; fails=$((fails + 1))
+		else
+			echo "PASS SSH login with an unknown SSH key is refused"
+		fi
+		rm -rf "$tmp"
 	fi
-	rm -rf "$tmp"
 	[ "$fails" -eq 0 ]
 }
 
@@ -395,6 +558,11 @@ cmd_list() {
 cmd_forget() {
 	need_dir "${1:-}"
 	[ -e "$DIR/client.private.json" ] || [ -e "$DIR/id_ed25519" ] || die "$DIR does not look like a tether directory"
+	if mux_on; then
+		mux_paths
+		if mux_alive; then mux_close; fi
+		rm -rf "$MUX"
+	fi
 	rm -rf "$DIR"
 	echo "removed $DIR"
 }
@@ -415,6 +583,8 @@ main() {
 	push) cmd_push "$@" ;;
 	scp) cmd_scp "$@" ;;
 	forward) cmd_forward "$@" ;;
+	stop) cmd_stop "$@" ;;
+	miss) cmd_miss "$@" ;;
 	ping) cmd_ping "$@" ;;
 	check) cmd_check "$@" ;;
 	list) cmd_list ;;

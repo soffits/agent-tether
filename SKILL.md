@@ -86,16 +86,16 @@ scripts/tether bootstrap "$T" linux   # or macos / windows; prints the one-time 
 `keygen` is idempotent. `bootstrap` records the OS in `$T/os` and prints a single line with
 your nodekeys and SSH public key already embedded, so the user never types a key.
 
-Why several client keys: the DERP relay routes by node key, so two connections open at the
+Why several client keys: the DERP relay routes by node key, so two tailcat clients open at the
 same time with the same client key take the route from each other, and new dials time out
-while the target is fine. `tether` gives each live connection its own key from the pool
+while the target is fine. `tether` gives each live tailcat client its own key from the pool
 (`client.private.json`, `client-2.private.json`, ...) and holds a lock on it while the
-connection lasts (needs `flock`, which Linux has; elsewhere it uses the first key). When
-every key is taken, a new connection waits up to about a minute for one to free up, so with
-a single key concurrent connections queue instead of colliding; a pool lets them run side
-by side. On Linux the tailcat client is tied to its ssh (`setpriv --pdeathsig`), so a
-killed ssh never leaves an orphaned client holding the key's route. Every key in the pool
-goes into the target's `--allow` list.
+client lives (needs `flock`, which Linux has; elsewhere it uses the first key). When every
+key is taken, a new client waits up to about a minute for one to free up, so with a single
+key separate clients queue instead of colliding; a pool lets them run side by side. Normal
+calls do not need a pool: they share one client (see "Using it"). The pool serves `ping`,
+`check`, `forward` and the case of several tools using the same key folder. Every key in the
+pool goes into the target's `--allow` list.
 
 ## Step 4: the one-time elevated bootstrap (the only step the user does)
 
@@ -242,7 +242,26 @@ scripts/tether scp "$T" target:/var/log/syslog ./
 scripts/tether push "$T" ./file '/tmp/file'            # copy through stdin, byte for byte (Windows paths too; no BOM, no re-encoding)
 scripts/tether ping "$T"                               # tunnel only; says DERP or direct path
 scripts/tether forward "$T" <address> 18080:8080      # tailcat forward to a service that accepts the same client keys
+scripts/tether stop "$T"                               # close the shared connection now
 ```
+
+- **One shared connection per target.** `ssh`, `run`, `push` and `scp` calls are channels on
+  one SSH connection (OpenSSH `ControlMaster`/`ControlPersist`) carried by one tailcat client.
+  The first call opens it, later calls, parallel or not, attach in milliseconds, and it closes
+  by itself after `TETHER_MUX_IDLE` seconds (default 300) without a running command. So many
+  agents or scripts can use one target at once and a long command does not block short ones.
+  The setup is serialized with a lock held only while the connection opens, so concurrent
+  first calls open exactly one; the tailcat client runs with its stderr in `$T/tunnel.log`
+  (shown on a failed open). A crashed caller only loses its own channel. A crashed master
+  takes its tailcat client with it (stdin closes) and the next call opens a new one.
+  `TETHER_MUX=0` turns sharing off (one connection per call, needs no `flock`).
+- `ping`, `check` and `forward` need a client key themselves. They close an idle shared
+  connection first; while commands still run through it, `ping` and `forward` fail at once
+  with a message and `check` skips the tests that need the key (it prints `SKIP`).
+- **Detach anything longer than a few seconds.** A running call holds a channel on the shared
+  connection for as long as it waits, and if the connection drops the command ends with it.
+  Start long work detached in its own short call and read its log in later calls (see "Long
+  jobs" below).
 
 - **Copies** use scp's legacy protocol (`-O`), because tailcat's SSH server has no SFTP.
   On Windows, `target:` paths are relative to the user's home; an absolute path needs a
@@ -251,14 +270,6 @@ scripts/tether forward "$T" <address> 18080:8080      # tailcat forward to a ser
   (`$T/remote-dir`, default `.config/agent-tether`) and runs it with
   `powershell -NoProfile -ExecutionPolicy Bypass -File`. Inline PowerShell sent through ssh
   breaks on quotes and `$env:`, so put anything longer than one line in a script.
-- **Flaky dials** (`Dial: context deadline exceeded`, ssh exit 255, mostly the first
-  connection after a pause): the target was asleep. A Mac with the default power settings
-  idle-sleeps within minutes and wakes for short windows (Power Nap, 2 to 45 seconds) to
-  check in; tailcat is suspended while it sleeps. A ping can be answered at the start of a
-  window and the machine sleeps again before the TCP connection opens, and tailcat gives up
-  a dial after 10 seconds. The relay is not involved. The fix is on the target: install
-  with `--stay-awake` (macOS: `pmset -c sleep 0`) so it stays up on AC power, or tell the
-  user to keep it awake; otherwise rerun the command. `tether` does not retry for you.
 - **POSIX targets**: the command runs through the user's login shell with `-c`, which may be
   fish. For anything beyond a simple command use `tether run` (it sends `bash -s`) or wrap in
   `bash -c '...'`. PATH in the session is minimal (`/usr/local/bin:/usr/bin:/bin`); use full
@@ -269,8 +280,42 @@ scripts/tether forward "$T" <address> 18080:8080      # tailcat forward to a ser
 - **Admin actions**: privileged Linux/macOS: `sudo -n <cmd>`. Privileged Windows: the shell is
   already elevated. Unprivileged: give the user the exact command to run in her own admin
   terminal, and say why.
-- **Long jobs**: the job dies with the SSH session. Linux: `systemd-run --user <cmd>`;
-  macOS: `nohup <cmd> >log 2>&1 &`; Windows: a one-shot scheduled task or `Start-Process`.
+- **Long jobs**: the job dies with the SSH session, and a call that waits holds a channel on
+  the shared connection. Anything longer than a few seconds runs detached, started in its own
+  short call, and its log is read in later calls. Linux: `systemd-run --user <cmd>`; macOS:
+  `bash -c 'nohup <cmd> </dev/null >log 2>&1 &'` (all three streams redirected, or the call
+  never returns); Windows: a one-shot scheduled task or `Start-Process`.
+
+## Flaky dials
+
+A call that fails with ssh exit 255 and `tether: could not open the connection`,
+`Connection timed out during banner exchange`, `Connection closed by UNKNOWN port 65535` or
+`Dial: context deadline exceeded` (the last one in `$T/tunnel.log`) means the connection did
+not open. The command did not run, or the connection died under it. It says nothing about the
+command itself.
+
+What it usually is: the target was asleep. A Mac with the default power settings idle-sleeps
+within minutes and wakes for short windows (Power Nap, 2 to 45 seconds) to check in; tailcat
+is suspended while it sleeps. A ping can be answered at the start of a window and the machine
+sleeps again before the TCP connection opens, and tailcat gives up a dial after 10 seconds.
+The relay is not involved. The first call after a pause is the one that fails; once the shared
+connection is up, later calls reuse it and do not dial.
+
+What to try:
+
+1. Rerun the call. `tether` does not retry for you. A few seconds apart, up to three times,
+   before concluding anything about the machine.
+2. `tether ping <target>` shows whether the tunnel answers (it needs a free client key, so it
+   fails at once while commands run through the only key; then the connection is up and the
+   target is awake).
+3. If every call times out while the target is fine, a second tailcat client may be using the
+   same key, or a half-open connection may be stuck: `tether stop <target>`, then rerun;
+   `pgrep -af bin/tailcat` on your side shows leftovers.
+4. Fix it on the target: install with `--stay-awake` (macOS: `pmset -c sleep 0`) so it stays
+   up on AC power, or ask the user to keep it awake.
+
+Dials fail more often the longer a call keeps the target busy and the link idle, so run long
+commands detached on the target (see "Long jobs") and poll them with short calls.
 
 ## Status
 
@@ -376,9 +421,10 @@ Then clean up your side: `scripts/tether forget "$T"` (deletes the keys and addr
 - **`tether check`: ping with your key fails.** Target off, asleep, offline, or the service is
   not running. Ask the user to look at the status command for her OS. Public DERP relays are
   rate-limited and best effort; retry after a minute.
-- **New dials time out while another connection to the same target is open.** Both use the
-  same client key. Make a pool (`tether keygen "$T" --keys 4`), add the new nodekeys to the
-  target's `--allow` list (rerun the installer with every `--client-nodekey`).
+- **New dials time out while another connection to the same target is open.** Two tailcat
+  clients use the same client key (`tether ssh` calls share one client, so this is a `ping`,
+  a `forward` or another tool). Make a pool (`tether keygen "$T" --keys 4`), add the new
+  nodekeys to the target's `--allow` list (rerun the installer with every `--client-nodekey`).
 - **Ping works, SSH login fails.** Wrong or missing `authorized_keys` in the agent-tether
   folder, or the key line has options (`command=`, `from=`): tailcat rejects those.
 - **Freshly generated key is accepted.** `--allow` is missing: fix it now; the address alone is

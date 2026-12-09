@@ -33,7 +33,7 @@ cat >"$tmp/bin/scp" <<EOF
 printf 'scp' >> "$log"; printf ' [%s]' "\$@" >> "$log"; echo >> "$log"
 EOF
 chmod +x "$tmp/bin/"*
-export PATH="$tmp/bin:$PATH" TETHER_DIR="$tmp/targets"
+export PATH="$tmp/bin:$PATH" TETHER_DIR="$tmp/targets" TETHER_MUX=0
 
 out=$("$tether" keygen m1 --keys 3)
 [ "$(grep -c '^NODEKEY=nodekey:' <<<"$out")" = 3 ] || fail "keygen --keys 3 did not print three nodekeys"

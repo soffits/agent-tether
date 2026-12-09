@@ -105,6 +105,7 @@ scripts/tether keygen my-laptop --keys 4     # agent's client keys + SSH key
 scripts/tether set-address my-laptop 'tc...' # the target's address
 scripts/tether check my-laptop               # positive and negative connection tests
 scripts/tether ssh my-laptop 'uname -a'
+scripts/tether stop my-laptop                # close the shared connection (it also closes when idle)
 scripts/tether run my-laptop ./script.sh     # Linux/macOS: bash -s; Windows: a .ps1 run with -File
 scripts/tether scp my-laptop ./file target:/tmp/
 scripts/tether list
@@ -114,10 +115,22 @@ A target is a directory of keys and the address; a bare name like `my-laptop` me
 `$TETHER_DIR/my-laptop` (default `~/.local/share/agent-tether`). Linux and macOS sessions
 use your login shell; Windows sessions use PowerShell.
 
-Each connection that is open at the same time needs its own client key, because the relay
-routes by node key and two connections sharing one take the route from each other.
-`tether` picks a free key from the target's pool and locks it while the connection lasts;
-when none is free the connection waits for one, so with a single key connections queue.
+All `ssh`, `run`, `push` and `scp` calls to one target share a single SSH connection (OpenSSH
+`ControlMaster` over one tailcat client): the first call opens it, every later call, in
+parallel or not, is a channel on it, and it closes by itself after `TETHER_MUX_IDLE` seconds
+(default 300) with nothing running. A long command therefore never blocks a short one. Two
+rules keep it safe: only one call at a time sets the connection up (a lock held just for
+that), and the tailcat client holds a lock on its key for as long as it lives. It needs bash 4
+and `flock`; without them, or with `TETHER_MUX=0`, every call opens its own connection.
+
+The relay routes by node key, so two tailcat clients with the same key take the route from
+each other. `tether` therefore locks the key a client uses and, when none is free, waits for
+one, so with a single key separate connections queue. `ping`, `check` and `forward` need a key
+of their own: they close an idle shared connection first, and `ping` and `forward` fail at
+once while commands still run through a single key.
+
+Run anything that takes more than a few seconds detached on the target and poll its log: a
+call that waits holds a channel, and a dropped connection ends it.
 
 ## Security model
 
@@ -150,9 +163,10 @@ when none is free the connection waits for one, so with a single key connections
 - **macOS: shell cannot read Desktop/Documents**: give the tailcat binary Full Disk Access in
   System Settings > Privacy & Security (the installer prints its path). A Homebrew upgrade
   moves the binary, so the grant may need switching on again.
-- **New dials time out while another connection is open**: both share a client key; make a
-  pool with `tether keygen <target> --keys 4` and add the new nodekeys to the installer's
-  `--client-nodekey` list.
+- **New dials time out while another connection is open**: two tailcat clients share a client
+  key (for example a `tether ping` or another tool using the same key file next to a shared
+  connection); make a pool with `tether keygen <target> --keys 4` and add the new nodekeys to
+  the installer's `--client-nodekey` list.
 - **scp fails with an SFTP error**: tailcat has no SFTP; `tether scp` passes `-O`.
 
 ## Uninstall
