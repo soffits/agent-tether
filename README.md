@@ -108,6 +108,7 @@ scripts/tether ssh my-laptop 'uname -a'
 scripts/tether stop my-laptop                # close the shared connection (it also closes when idle)
 scripts/tether run my-laptop ./script.sh     # Linux/macOS: bash -s; Windows: a .ps1 run with -File
 scripts/tether scp my-laptop ./file target:/tmp/
+scripts/tether spawn my-laptop --log /tmp/job.log -- ./build.sh   # a detached job that outlives the call
 scripts/tether list
 ```
 
@@ -130,7 +131,12 @@ of their own: they close an idle shared connection first, and `ping` and `forwar
 once while commands still run through a single key.
 
 Run anything that takes more than a few seconds detached on the target and poll its log: a
-call that waits holds a channel, and a dropped connection ends it.
+call that waits holds a channel, and a dropped connection ends it. `tether spawn <target>
+[--log FILE] -- <command> [args...]` does that: the job starts in its own session
+(`setsid`, else perl or python3; PowerShell `Start-Process` on Windows), output is appended to
+FILE, it prints the pid, and it fails if the job is gone after a second. Do not use `nohup`
+on macOS targets: the service has no console, so `nohup` stops with `can't detach from
+console` and exit 127 and the command never starts.
 
 ## Security model
 

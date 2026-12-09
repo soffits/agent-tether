@@ -243,6 +243,7 @@ scripts/tether push "$T" ./file '/tmp/file'            # copy through stdin, byt
 scripts/tether ping "$T"                               # tunnel only; says DERP or direct path
 scripts/tether forward "$T" <address> 18080:8080      # tailcat forward to a service that accepts the same client keys
 scripts/tether stop "$T"                               # close the shared connection now
+scripts/tether spawn "$T" --log /tmp/job.log -- ./build.sh   # detached job: own session, outlives the call, prints its pid
 ```
 
 - **One shared connection per target.** `ssh`, `run`, `push` and `scp` calls are channels on
@@ -282,9 +283,17 @@ scripts/tether stop "$T"                               # close the shared connec
   terminal, and say why.
 - **Long jobs**: the job dies with the SSH session, and a call that waits holds a channel on
   the shared connection. Anything longer than a few seconds runs detached, started in its own
-  short call, and its log is read in later calls. Linux: `systemd-run --user <cmd>`; macOS:
-  `bash -c 'nohup <cmd> </dev/null >log 2>&1 &'` (all three streams redirected, or the call
-  never returns); Windows: a one-shot scheduled task or `Start-Process`.
+  short call, and its log is read in later calls. `tether spawn "$T" --log FILE -- <command>
+  [args...]` starts it in a new session on Linux and macOS (`setsid`, else perl or python3),
+  with stdin from `/dev/null` and stdout and stderr appended to FILE (default: discarded),
+  prints `spawned pid N`, and exits 1 if the job is gone after a second, so a command that
+  cannot start is not silent. On Windows it uses `Start-Process` (hidden window; with
+  `--log`, stderr goes to FILE.err). The command runs with the session's minimal PATH and
+  from the home folder: give full paths, or use `-- bash -lc '<shell line>'`. Do not rely on
+  `nohup` on macOS: the service has no console, `nohup` fails with `can't detach from
+  console` (exit 127) and the command never starts; a plain `cmd </dev/null >log 2>&1 &`
+  survives, `spawn` is the same with its own session and a check. Linux alternative:
+  `systemd-run --user <cmd>`; Windows alternative: a one-shot scheduled task.
 
 ## Flaky dials
 

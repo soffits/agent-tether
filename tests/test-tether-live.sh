@@ -39,6 +39,13 @@ out=$(timeout 60 "$tether" ssh m1 'echo first' 2>&1) || fail "first call: $out"
 [ "$out" = first ] || fail "first call printed: $out"
 [ "$(clients)" = 1 ] || fail "expected one tailcat client, found $(clients)"
 
+out=$(timeout 60 "$tether" spawn m1 --log "$tmp/job.log" -- sleep 60 2>&1) || fail "spawn: $out"
+case "$out" in "spawned pid "*) ;; *) fail "spawn printed: $out" ;; esac
+job=${out##* }
+sleep 3
+[ "$(ps -o sid= -p "$job" | tr -d ' ')" = "$job" ] || fail "the spawned job did not survive its call in its own session"
+kill "$job"
+
 "$tether" ssh m1 'sleep 8; echo long' >"$tmp/long.out" 2>&1 &
 long=$!
 sleep 1
