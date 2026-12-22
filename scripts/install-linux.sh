@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
-# agent-tether target installer for Linux (systemd).
-# Runs `tailcat serve ... ssh` as a systemd user service with lingering
-# enabled, so the machine is reachable from boot, before anyone logs in.
-#
-#   install-linux.sh install   --client-nodekey nodekey:... --authorized-key "ssh-ed25519 AAAA..." [options]
-#   install-linux.sh status    [options]
-#   install-linux.sh uninstall [options] [--detach]
-#
-# Run it as the target user, or as root with --user <name> (the elevated
-# bootstrap session is root). Options:
-#   --user NAME               account the service runs as (default: the current user)
-#   --service NAME            systemd unit name (default: agent-tether)
-#   --dir PATH                agent files (default: ~<user>/.config/agent-tether)
-#   --key NAME|PATH           tailcat server key (default: <dir>/server.private.json)
-#   --client-nodekey KEY      the agent's tailcat client key, for --allow (repeatable)
-#   --authorized-key LINE     the agent's SSH public key line (repeatable)
-#   --authorized-keys-file F  copy SSH public keys from a file instead
-#   --tailcat PATH            tailcat binary (default: found on PATH)
-#   --privileged              let the user run sudo without a password (sudoers drop-in)
-#   --stay-awake              mask the systemd sleep targets so the machine never suspends
-#   --detach                  uninstall: run from a separate transient unit after 5 s
 set -euo pipefail
+
+usage() {
+	cat <<'USAGE'
+agent-tether target installer for Linux (systemd).
+Runs `tailcat serve ... ssh` as a systemd user service with lingering
+enabled, so the machine is reachable from boot, before anyone logs in.
+
+  install-linux.sh install   --client-nodekey nodekey:... --authorized-key "ssh-ed25519 AAAA..." [options]
+  install-linux.sh status    [options]
+  install-linux.sh uninstall [options] [--detach]
+
+Run it as the target user, or as root with --user <name> (the elevated
+bootstrap session is root). Options:
+  --user NAME               account the service runs as (default: the current user)
+  --service NAME            systemd unit name (default: agent-tether)
+  --dir PATH                agent files (default: ~<user>/.config/agent-tether)
+  --key NAME|PATH           tailcat server key (default: <dir>/server.private.json)
+  --client-nodekey KEY      the agent's tailcat client key, for --allow (repeatable)
+  --authorized-key LINE     the agent's SSH public key line (repeatable)
+  --authorized-keys-file F  copy SSH public keys from a file instead
+  --tailcat PATH            tailcat binary (default: found on PATH)
+  --privileged              let the user run sudo without a password (sudoers drop-in)
+  --stay-awake              mask the systemd sleep targets so the machine never suspends
+  --detach                  uninstall: run from a separate transient unit after 5 s
+USAGE
+}
 
 ACTION=${1:-}
 [ $# -gt 0 ] && shift
@@ -302,5 +307,5 @@ case "$ACTION" in
 install) do_install ;;
 status) do_status ;;
 uninstall) do_uninstall ;;
-*) sed -n '2,24p' "$0" 2>/dev/null || true; die "usage: install-linux.sh install|status|uninstall [options]" ;;
+*) usage; die "usage: install-linux.sh install|status|uninstall [options]" ;;
 esac

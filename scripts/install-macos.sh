@@ -1,32 +1,37 @@
 #!/usr/bin/env bash
-# agent-tether target installer for macOS (launchd).
-# Runs `tailcat serve ... ssh` as a LaunchDaemon with UserName set to the
-# target user: it starts at boot, before anyone logs in, and the SSH shell
-# runs as that user (not root). macOS Remote Login stays off.
-#
-#   install-macos.sh install   --client-nodekey nodekey:... --authorized-key "ssh-ed25519 AAAA..." [options]
-#   install-macos.sh status    [options]
-#   install-macos.sh uninstall [options]
-#
-# Run it as the target user from a terminal: it asks for the password once
-# (sudo) for the LaunchDaemon. As root (the bootstrap session), pass --user.
-# Rerunning is safe: the server key, and so the address, are kept.
-# Options:
-#   --user NAME               account the service runs as (default: the invoking user)
-#   --service NAME            launchd label and file name (default: agent-tether)
-#   --dir PATH                agent files (default: ~<user>/.config/agent-tether)
-#   --key PATH                tailcat server key (default: <dir>/server.private.json)
-#   --client-nodekey KEY      the agent's tailcat client key, for --allow (repeatable)
-#   --authorized-key LINE     the agent's SSH public key line (repeatable)
-#   --authorized-keys-file F  copy SSH public keys from a file instead
-#   --tailcat PATH            use this tailcat binary instead of Homebrew's; it is
-#                             copied to <dir>/bin/tailcat
-#   --tailcat-sha256 HEX      refuse --tailcat unless its SHA-256 matches
-#   --privileged              let the user run sudo without a password (sudoers drop-in)
-#   --stay-awake              never sleep on AC power (pmset -c sleep 0)
-#   --open-settings           open Finder at the tailcat binary and System Settings at
-#                             Full Disk Access (run as the user, at the Mac)
 set -euo pipefail
+
+usage() {
+	cat <<'USAGE'
+agent-tether target installer for macOS (launchd).
+Runs `tailcat serve ... ssh` as a LaunchDaemon with UserName set to the
+target user: it starts at boot, before anyone logs in, and the SSH shell
+runs as that user (not root). macOS Remote Login stays off.
+
+  install-macos.sh install   --client-nodekey nodekey:... --authorized-key "ssh-ed25519 AAAA..." [options]
+  install-macos.sh status    [options]
+  install-macos.sh uninstall [options]
+
+Run it as the target user from a terminal: it asks for the password once
+(sudo) for the LaunchDaemon. As root (the bootstrap session), pass --user.
+Rerunning is safe: the server key, and so the address, are kept.
+Options:
+  --user NAME               account the service runs as (default: the invoking user)
+  --service NAME            launchd label and file name (default: agent-tether)
+  --dir PATH                agent files (default: ~<user>/.config/agent-tether)
+  --key PATH                tailcat server key (default: <dir>/server.private.json)
+  --client-nodekey KEY      the agent's tailcat client key, for --allow (repeatable)
+  --authorized-key LINE     the agent's SSH public key line (repeatable)
+  --authorized-keys-file F  copy SSH public keys from a file instead
+  --tailcat PATH            use this tailcat binary instead of Homebrew's; it is
+                            copied to <dir>/bin/tailcat
+  --tailcat-sha256 HEX      refuse --tailcat unless its SHA-256 matches
+  --privileged              let the user run sudo without a password (sudoers drop-in)
+  --stay-awake              never sleep on AC power (pmset -c sleep 0)
+  --open-settings           open Finder at the tailcat binary and System Settings at
+                            Full Disk Access (run as the user, at the Mac)
+USAGE
+}
 
 ACTION=${1:-}
 [ $# -gt 0 ] && shift
@@ -314,5 +319,5 @@ case "$ACTION" in
 install) do_install ;;
 status) do_status ;;
 uninstall) do_uninstall ;;
-*) sed -n '2,29p' "$0" 2>/dev/null || true; die "usage: install-macos.sh install|status|uninstall [options]" ;;
+*) usage; die "usage: install-macos.sh install|status|uninstall [options]" ;;
 esac
