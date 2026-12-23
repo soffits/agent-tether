@@ -190,6 +190,8 @@ $(printf '%s\n' "${args[@]}")
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>StandardOutPath</key>
 	<string>$(xml_escape "$DIR/tailcat.log")</string>
 	<key>StandardErrorPath</key>
