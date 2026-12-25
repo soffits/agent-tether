@@ -1,0 +1,96 @@
+name: desktop
+
+on:
+  push:
+    branches: [main]
+    paths: &paths [scripts/tether, 'scripts/desktop-*', tests/test-desktop.sh, .github/workflows/desktop.yml]
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, os: windows }
+          - { runner: macos-latest, os: macos }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      TETHER_DIR: ${{ github.workspace }}/targets
+      TETHER_MUX: '0'
+      TETHER_SSH: ${{ github.workspace }}/ssh
+      OS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make a target that is this machine
+        run: |
+          mkdir -p "$TETHER_DIR/here"
+          echo "$OS" >"$TETHER_DIR/here/os"
+          echo tcHERE >"$TETHER_DIR/here/address"
+          if [ "$OS" = windows ]; then
+            printf '#!/bin/bash\nexec powershell.exe -NoProfile -Command "${@: -1}"\n' >ssh
+          else
+            printf '#!/bin/bash\nexec bash -c "${@: -1}"\n' >ssh
+          fi
+          chmod +x ssh
+      - name: Hermetic test
+        if: matrix.os == 'macos'
+        run: tests/test-desktop.sh
+      - name: Install
+        run: |
+          if [ "$OS" = windows ]; then
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-windows.ps1 install -SignedInBrowser
+          else
+            scripts/tether desktop here install --signed-in-browser
+          fi | tee out
+          grep '^DRIVER=[0-9]' out
+          grep '^SERVICE=running' out
+          grep '^SIGNED_IN_BROWSER=on' out
+          grep '^TELEMETRY=off' out
+      - name: Use it
+        run: |
+          scripts/tether cua here status </dev/null
+          scripts/tether cua here call list_windows '{}' </dev/null | head -c 600
+          rc=0
+          scripts/tether cua here call get_guide '{"topic":"a \"b\" \\ c"}' </dev/null >out 2>&1 || rc=$?
+          cat out
+          [ "$rc" -ne 0 ]
+          grep -F 'a "b" \ c' out
+          (
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+            sleep 5
+          ) | scripts/tether cua here mcp >out
+          head -c 300 out
+          grep '"id":1' out >/dev/null
+      - name: Install again keeps the settings
+        run: |
+          if [ "$OS" = windows ]; then
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-windows.ps1 install
+          else
+            scripts/tether desktop here
+          fi | tee out
+          grep 'already installed' out
+          grep '^SERVICE=running' out
+          grep '^SIGNED_IN_BROWSER=on' out
+      - name: Uninstall
+        run: |
+          if [ "$OS" = windows ]; then
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-windows.ps1 uninstall
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-windows.ps1 status | tee out
+          else
+            scripts/tether desktop here uninstall
+            scripts/tether desktop here status | tee out
+          fi
+          grep '^DRIVER=missing' out
