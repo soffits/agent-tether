@@ -432,8 +432,8 @@ scripts/tether ssh "$T" 'Get-ScheduledTask agent-tether | Select TaskName,State;
 ## Uninstall
 
 Remove the desktop driver first, while you still have the shell:
-`scripts/tether desktop "$T" uninstall` (it runs the uninstaller of the installed cua-driver
-release; macOS keeps the two permissions until the user removes them in System Settings).
+`scripts/tether desktop "$T" uninstall` (it runs cua-driver's own uninstaller;
+macOS keeps the two permissions until the user removes them in System Settings).
 
 Before removing it remotely, tell the user: "I am connected through the service I am about
 to remove, so my connection will drop in the middle. That is expected. Afterwards you can check

@@ -17,7 +17,7 @@ install    installs the release, or updates to it when an older one is there,
            already exists is kept.
            --signed-in-browser lets the driver attach to the user's running,
            signed-in browser (rewrites the service file; off by default)
-uninstall  runs the uninstaller of the installed release
+uninstall  runs the uninstaller of the latest release
 USAGE
 }
 
@@ -222,11 +222,11 @@ do_status() {
 }
 
 do_uninstall() {
-	VERSION=$(installed_version)
-	if [ -z "$VERSION" ]; then
+	if [ ! -x "$DRIVER" ]; then
 		log "cua-driver is not installed"
 		return 0
 	fi
+	VERSION=$(latest_version)
 	fetch_release_script uninstall.sh
 	bash "$WORK/uninstall.sh" </dev/null
 	if [ "$OS" = Linux ]; then systemctl --user daemon-reload || true; fi

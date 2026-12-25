@@ -194,13 +194,12 @@ function Show-Status {
 }
 
 function Uninstall-Driver {
-    $have = Get-InstalledVersion
-    if (-not $have) {
+    if (-not (Get-InstalledVersion)) {
         Write-TetherLog 'cua-driver is not installed'
         return
     }
     $env:CUA_DRIVER_RS_UNINSTALL_FORCE = '1'
-    Invoke-Script (Save-ReleaseScript 'uninstall.ps1' $have) @()
+    Invoke-Script (Save-ReleaseScript 'uninstall.ps1' (Get-LatestVersion)) @()
     if (Get-DriverTask) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
     [Environment]::SetEnvironmentVariable($UpdateCheckSwitch, $null, 'User')
 }
