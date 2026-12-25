@@ -118,15 +118,6 @@ scripts/tether cua my-laptop call list_windows   # use it
 scripts/tether list
 ```
 
-### The desktop
-
-`tether desktop <target>` installs cua-driver from its official release after checking the
-checksum, turns its telemetry off, and runs it in the signed-in session (a logon task on Windows,
-a LaunchAgent on macOS, a systemd user service on Linux). Run it again to update. The driver only
-works while you are signed in. It uses your running, signed-in browser only when it was installed
-with `--signed-in-browser`. On Linux, X11 works and KDE Plasma Wayland is partly supported.
-Details: Step 6 in [`SKILL.md`](SKILL.md).
-
 A target is a directory of keys and the address; a bare name like `my-laptop` means
 `$TETHER_DIR/my-laptop` (default `~/.local/share/agent-tether`). Linux and macOS sessions
 use your login shell; Windows sessions use PowerShell.
@@ -152,6 +143,15 @@ call that waits holds a channel, and a dropped connection ends it. `tether spawn
 FILE, it prints the pid, and it fails if the job is gone after a second. Do not use `nohup`
 on macOS targets: the service has no console, so `nohup` stops with `can't detach from
 console` and exit 127 and the command never starts.
+
+### The desktop
+
+`tether desktop <target>` installs cua-driver from its official release after checking the
+checksum, turns its telemetry off, and runs it in the signed-in session (a logon task on Windows,
+a LaunchAgent on macOS, a systemd user service on Linux). Run it again to update. The driver only
+works while you are signed in. It uses your running, signed-in browser only when it was installed
+with `--signed-in-browser`. On Linux, X11 works and KDE Plasma Wayland is partly supported.
+Details: Step 6 in [`SKILL.md`](SKILL.md).
 
 ## Security model
 

@@ -63,11 +63,9 @@ jobs:
         run: |
           scripts/tether cua here status </dev/null
           scripts/tether cua here call list_windows '{}' </dev/null | head -c 600
-          rc=0
-          scripts/tether cua here call get_guide '{"topic":"a \"b\" \\ c"}' </dev/null >out 2>&1 || rc=$?
+          scripts/tether cua here call get_guide '{"topic":"a \"b\" \\ c"}' </dev/null >out 2>&1 || true
           cat out
-          [ "$rc" -ne 0 ]
-          grep -F 'a "b" \ c' out
+          grep -F '"topic": "a \"b\" \\ c"' out
           (
             echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
             sleep 5

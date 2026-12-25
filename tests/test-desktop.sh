@@ -120,6 +120,7 @@ echo "scp \${*: -2}" >> "$calls"
 EOF
 chmod +x "$tmp/bin/ssh" "$tmp/bin/scp"
 export TETHER_DIR="$tmp/targets" TETHER_MUX=0
+unset TETHER_SSH TETHER_SCP
 for t in lin:linux mac:macos win:windows; do
 	echo "${t#*:}" >"$TETHER_DIR/${t%:*}/os"
 	echo tcEXAMPLE >"$TETHER_DIR/${t%:*}/address"
