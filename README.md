@@ -2,7 +2,7 @@
 
 Let your AI agent reach your own Windows, macOS or Linux machine whenever it is switched on,
 through a private, key-locked SSH tunnel, with no port forwarding, VPN account or open
-firewall port.
+firewall port. On a machine with a desktop, the agent can also see the screen, click and type.
 
 agent-tether is an agent skill ([`SKILL.md`](SKILL.md)) plus a few small scripts. The agent
 (Hermes Agent, Claude Code, or any agent that can run shell commands and read skills) walks you
@@ -48,7 +48,8 @@ and remote self-removal are new and not yet verified on real machines.
 Ask your agent to set up remote access with this skill. It will:
 
 1. **Ask** which OS your machine runs, whether you are an admin there, whether it may act as
-   admin later, whether to keep the machine awake, and whether you also want desktop control.
+   admin later, whether to keep the machine awake, and whether anything speaks against it using
+   your desktop.
 2. **Look up** the current tailcat install method for your OS:
    - macOS: `brew install tailcat`
    - Windows: `scoop install tailcat`, or the zip from the
@@ -63,6 +64,9 @@ Ask your agent to set up remote access with this skill. It will:
 4. **Install the permanent service** through that temporary session, check that its own keys
    work and that unknown keys are refused, and switch to the new fixed address. Then you close
    the temporary window.
+5. **Install the desktop driver**, [cua-driver](https://github.com/trycua/cua), if the machine has
+   a desktop. On a Mac you then run one command and turn on two switches in System Settings,
+   Accessibility and Screen Recording.
 
 From then on the machine is reachable whenever it is on, before anyone signs in. (A disk
 encryption password at boot, such as LUKS, or FileVault after a restart, holds the machine
@@ -109,6 +113,8 @@ scripts/tether stop my-laptop                # close the shared connection (it a
 scripts/tether run my-laptop ./script.sh     # Linux/macOS: bash -s; Windows: a .ps1 run with -File
 scripts/tether scp my-laptop ./file target:/tmp/
 scripts/tether spawn my-laptop --log /tmp/job.log -- ./build.sh   # a detached job that outlives the call
+scripts/tether desktop my-laptop             # install or update the desktop driver
+scripts/tether cua my-laptop call list_windows   # use it
 scripts/tether list
 ```
 
@@ -137,6 +143,15 @@ call that waits holds a channel, and a dropped connection ends it. `tether spawn
 FILE, it prints the pid, and it fails if the job is gone after a second. Do not use `nohup`
 on macOS targets: the service has no console, so `nohup` stops with `can't detach from
 console` and exit 127 and the command never starts.
+
+### The desktop
+
+`tether desktop <target>` installs cua-driver from its official release after checking the
+checksum, turns its telemetry off, and runs it in the signed-in session (a logon task on Windows,
+a LaunchAgent on macOS, a systemd user service on Linux). Run it again to update. The driver only
+works while you are signed in. It uses your running, signed-in browser only when it was installed
+with `--signed-in-browser`. On Linux, X11 works and KDE Plasma Wayland is partly supported.
+Details: Step 6 in [`SKILL.md`](SKILL.md).
 
 ## Security model
 
@@ -178,7 +193,8 @@ console` and exit 127 and the command never starts.
 ## Uninstall
 
 The agent can remove everything itself (its connection drops halfway, which is expected), or
-you can run the installer's `uninstall`:
+you can run the installer's `uninstall`. The desktop driver goes first, with
+`scripts/tether desktop <target> uninstall` on the agent's side.
 
 ```bash
 scripts/install-linux.sh uninstall
@@ -231,8 +247,7 @@ shellcheck scripts/tether scripts/*.sh tests/*.sh
 
 - [tailcat](https://github.com/tailscale/tailcat) by Tailscale (BSD-3-Clause), which does all
   the networking.
-- Desktop control, if you want it, comes from your agent's own computer-use driver, e.g.
-  [cua-driver](https://github.com/trycua/cua); see [`SKILL.md`](SKILL.md).
+- [cua-driver](https://github.com/trycua/cua) by Cua AI does the desktop control.
 
 ## License
 

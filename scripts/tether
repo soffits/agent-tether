@@ -4,7 +4,8 @@ set -euo pipefail
 TETHER_DIR="${TETHER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-tether}"
 SSH="${TETHER_SSH:-ssh}"
 SCP="${TETHER_SCP:-scp}"
-SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$SCRIPTS/$(basename "${BASH_SOURCE[0]}")"
 MUX_IDLE="${TETHER_MUX_IDLE:-300}"
 
 usage() {
@@ -30,6 +31,12 @@ Usage: tether <command> <target> [args...]
                                start a job on the target in its own session, detached from
                                the call, output appended to FILE (default: discarded); prints
                                its pid and fails if the job ends within a second
+  desktop <target> [install [--signed-in-browser] | status | uninstall]
+                               the desktop driver (cua-driver) on the target: install it or
+                               update it to the latest release (default), show its state,
+                               or remove it
+  cua <target> <args...>       run cua-driver on the target, against the driver in the signed-in
+                               desktop: cua <target> call list_windows; cua <target> mcp
   scp <target> [scp args...]   scp through the tether; name the remote side "target:"
   forward <target> <address> <local:remote>...
                                tailcat forward to another tailcat server (an address that
@@ -547,6 +554,90 @@ cmd_push() {
 	echo "pushed $src -> $dst"
 }
 
+cmd_desktop() {
+	local target=${1:-} action=${2:-install} a args=()
+	need_dir "$target"
+	shift
+	if [ $# -gt 0 ]; then shift; fi
+	if [ "$(target_os "$DIR")" = windows ]; then
+		for a in "$@"; do
+			case "$a" in
+			--signed-in-browser) args+=(-SignedInBrowser) ;;
+			--version) args+=(-Version) ;;
+			*) args+=("$a") ;;
+			esac
+		done
+		cmd_run "$DIR" "$SCRIPTS/desktop-windows.ps1" "$action" ${args[@]+"${args[@]}"}
+	else
+		cmd_run "$DIR" "$SCRIPTS/desktop-posix.sh" "$action" "$@"
+	fi
+}
+
+base64_line() {
+	base64 | tr -d '\r\n'
+}
+
+windows_quote() {
+	local s=$1 out="" c i slashes=""
+	for ((i = 0; i < ${#s}; i++)); do
+		c=${s:i:1}
+		case "$c" in
+		\\) slashes="$slashes\\" ;;
+		'"')
+			out="$out$slashes$slashes\\\""
+			slashes=""
+			;;
+		*)
+			out="$out$slashes$c"
+			slashes=""
+			;;
+		esac
+	done
+	printf '"%s%s%s"' "$out" "$slashes" "$slashes"
+}
+
+cua_powershell() {
+	local a line=""
+	for a in "$@"; do line="$line${line:+ }$(windows_quote "$a")"; done
+	printf '%s' "\$i = New-Object Diagnostics.ProcessStartInfo; \$i.UseShellExecute = \$false; "
+	printf '%s' "\$i.FileName = Join-Path \$env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin\\cua-driver.exe'; "
+	printf '%s' "\$i.Arguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$(printf '%s' "$line" | base64_line)')); "
+	printf '%s' "if (-not (Test-Path -LiteralPath \$i.FileName)) { [Console]::Error.WriteLine('no desktop driver on the target; run: tether desktop <target>'); exit 127 }; "
+	printf '%s' "\$p = [Diagnostics.Process]::Start(\$i); \$p.WaitForExit(); exit \$p.ExitCode"
+}
+
+cua_posix() {
+	local a line=""
+	for a in "$@"; do line="$line $(printf '%q' "$a")"; done
+	line="cd
+d=\$HOME/.local/bin/cua-driver
+[ -x \"\$d\" ] || { echo 'no desktop driver on the target; run: tether desktop <target>' >&2; exit 127; }
+exec \"\$d\"$line"
+	printf '%s' "bash -c 'eval \"\$(echo $(printf '%s' "$line" | base64_line) | base64 -d)\"'"
+}
+
+cua_command() {
+	local os
+	os=$(target_os "$DIR")
+	if [ "${1:-}" = mcp ] && [ "$os" != macos ] && [[ " $* " != *" --socket "* ]]; then
+		shift
+		if [ "$os" = windows ]; then
+			set -- mcp --socket '\\.\pipe\cua-driver' "$@"
+		else
+			set -- mcp --socket .cache/cua-driver/cua-driver.sock "$@"
+		fi
+	fi
+	if [ "$os" = windows ]; then cua_powershell "$@"; else cua_posix "$@"; fi
+}
+
+cmd_cua() {
+	need_dir "${1:-}"
+	shift
+	[ $# -gt 0 ] || die "usage: tether cua <target> <cua-driver args...>"
+	ssh_opts
+	attempt "$SSH" "${SSH_OPTS[@]}" target "$(cua_command "$@")"
+}
+
 cmd_scp() {
 	need_dir "${1:-}"
 	shift
@@ -602,6 +693,12 @@ cmd_check() {
 	fi
 	if [ "$(printf '%s' "$out" | tr -d '\r')" = tether-ok ]; then
 		echo "PASS SSH login with the agent's SSH key"
+		out=0; mux_call "$SSH" "${SSH_OPTS[@]}" target "$(cua_command status)" >/dev/null 2>&1 || out=$?
+		case "$out" in
+		0) echo "INFO the desktop driver is running" ;;
+		127) echo "INFO no desktop driver; install it with: tether desktop $(basename "$DIR")" ;;
+		*) echo "INFO the desktop driver is installed but not running (is anyone signed in?)" ;;
+		esac
 	else
 		echo "FAIL SSH login with the agent's SSH key"; fails=$((fails + 1))
 	fi
@@ -655,6 +752,8 @@ main() {
 	run) cmd_run "$@" ;;
 	spawn) cmd_spawn "$@" ;;
 	push) cmd_push "$@" ;;
+	desktop) cmd_desktop "$@" ;;
+	cua) cmd_cua "$@" ;;
 	scp) cmd_scp "$@" ;;
 	forward) cmd_forward "$@" ;;
 	stop) cmd_stop "$@" ;;

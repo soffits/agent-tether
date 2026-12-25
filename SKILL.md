@@ -1,6 +1,6 @@
 ---
 name: agent-tether
-description: Use when the user wants you (the agent) to reach, run commands on, copy files to, or keep permanent remote access to their own Windows, macOS or Linux machine, including before anyone signs in, without port forwarding or a VPN account. Sets up a tailcat SSH listener as a boot-time service, locked to your client key and SSH key, and covers status, troubleshooting and removal.
+description: Use when the user wants you (the agent) to reach, run commands on, copy files to, or keep permanent remote access to their own Windows, macOS or Linux machine, including before anyone signs in, without port forwarding or a VPN account. Sets up a tailcat SSH listener as a boot-time service, locked to your client key and SSH key, puts a desktop driver (cua-driver) in the signed-in session so you can see the screen, click and type, and covers status, updates, troubleshooting and removal.
 version: 0.1.0
 author: Sakina
 license: MIT
@@ -11,7 +11,9 @@ license: MIT
 This skill gives you a permanent, private remote shell on a machine the user owns. It runs
 [tailcat](https://github.com/tailscale/tailcat) (Tailscale's serverless netcat/SSH over
 WireGuard and DERP relays; no Tailscale account) on the target as a boot-time service with a
-fixed address. You connect with your own keys through `scripts/tether`.
+fixed address. You connect with your own keys through `scripts/tether`. On a machine with a
+desktop, setup also installs [cua-driver](https://github.com/trycua/cua), so you can see and use
+the apps on its screen from the same shell.
 
 Two locks protect the target, and both are always on:
 
@@ -27,10 +29,12 @@ Files in this skill (paths relative to the skill directory):
 
 | File | Runs on | Purpose |
 |---|---|---|
-| `scripts/tether` | your side (bash) | keys, bootstrap line, ssh/scp/push/run, checks, proxy |
+| `scripts/tether` | your side (bash) | keys, bootstrap line, ssh/scp/push/run, desktop driver, checks, proxy |
 | `scripts/install-linux.sh` | target | systemd user service + linger, status, uninstall |
 | `scripts/install-macos.sh` | target | LaunchDaemon, status, uninstall |
 | `scripts/install-windows.ps1` | target | scheduled task (S4U at startup), status, uninstall |
+| `scripts/desktop-posix.sh` | target, through `tether desktop` | cua-driver on Linux and macOS: install or update, status, uninstall |
+| `scripts/desktop-windows.ps1` | target, through `tether desktop` | the same on Windows |
 
 Keep one directory per target on your side (below: `$T`). It holds the target's address and
 your keys for it. Treat it like a password store: whoever has it has a shell on the target.
@@ -57,8 +61,11 @@ have one). Explain the privilege question plainly.
    work as your normal user and ask you to run the occasional admin command yourself."
    Default: no.
 4. **Keep the machine awake on AC power?** A sleeping machine is unreachable, and the first connection after a pause often fails while it wakes. Default: no.
-5. **Do you also want me to control the desktop (clicks, typing, screenshots)?** If yes, see
-   "GUI control" below. The remote shell works without it.
+5. **Is there a reason not to let me use the desktop?** Say it plainly: "Setup also installs a
+   desktop driver, so I can see your screen, click and type in your apps while you are signed
+   in." It is part of the normal setup; leave Step 6 out if the user says no. The remote shell
+   works without it. On Windows and macOS also ask whether you may use the browser they are
+   signed in to (Step 6, "The user's own browser"). Default: no.
 6. A short name for this machine (used for `$T` and nothing else).
 
 ## Step 2: look things up for that target
@@ -134,7 +141,7 @@ paste it to you (copy/paste, never retype). Then:
 
 ```bash
 scripts/tether set-address "$T" 'tc...'
-scripts/tether check "$T"     # expect 4 x PASS
+scripts/tether check "$T"     # expect 4 x PASS; ignore the desktop driver line for now
 ```
 
 Ask her to leave that window open until Step 5 is done.
@@ -217,6 +224,7 @@ so. `-NoSleepOnAC` sets sleep and hibernate on AC to never (restored on uninstal
 cp "$T/address" "$T/address.bootstrap"
 scripts/tether set-address "$T" '<ADDRESS from the installer output>'
 scripts/tether check "$T"   # 4 x PASS: your key works, a fresh tailcat key and a fresh SSH key are refused
+                             # and one INFO line on the desktop driver (Step 6)
 ```
 
 Finally stop the temporary listener. Simplest: ask the user to press Ctrl+C in that window and
@@ -230,7 +238,94 @@ If the user agrees, test a reboot: reboot, wait, and run `tether check` without 
 in. Tell her that a disk encryption password at boot (LUKS, FileVault after a restart) holds
 the machine before the service can start; BitLocker with TPM-only unlock does not.
 
-## Step 6: using it
+## Step 6: the desktop driver
+
+One command, over the permanent service from Step 5 and never over the bootstrap session (that
+one is root, and the driver belongs to the user):
+
+```bash
+scripts/tether desktop "$T"                               # install, or update to the latest release
+scripts/tether desktop "$T" install --signed-in-browser   # also allow the user's own browser
+scripts/tether desktop "$T" status
+scripts/tether desktop "$T" uninstall
+```
+
+It downloads cua-driver's own installer from the GitHub release, checks it against the release's
+`SHA256SUMS`, and runs it. That installer checks the driver itself (checksum, and the code
+signature on macOS and Windows), 13 to 22 MB. Telemetry and the driver's update check are turned
+off before the driver first starts. A Linux machine without a desktop is left alone. A machine
+where nobody is signed in gets everything, and the driver starts at the next sign-in. The same
+command updates the driver later and keeps an existing service file or task as it is.
+
+The tether service itself cannot show or see windows, so the driver runs inside the signed-in
+session and `tether cua` talks to it:
+
+| OS | The driver runs as | Before it works |
+|---|---|---|
+| Windows | scheduled task `cua-driver-serve`, at logon, in the user's session; RunLevel `Highest` when the tether shell is elevated (`-Privileged`), else `Limited`, which cannot drive elevated windows | nothing |
+| macOS | LaunchAgent `com.trycua.cua-driver` | two permissions, below |
+| Linux | systemd user unit `cua-driver.service`, bound to `graphical-session.target` | nothing on X11; Wayland depends on the desktop, below |
+
+**macOS permissions.** Only the user can give them, sitting at the Mac. The driver never asks by
+itself; tell the user before you ask for them, then give this command for Terminal:
+
+```bash
+~/.local/bin/cua-driver permissions grant
+```
+
+macOS asks for Accessibility first, then for Screen Recording. Each prompt has **Open System
+Settings**; there the user turns on the switch next to Cua Driver, and accepts **Quit & Reopen**
+if macOS offers it. At the end macOS may ask once whether Cua Driver may take screenshots without
+the picker: **Allow**. `tether desktop "$T" status` then shows both `PERMISSION` lines as `true`.
+The permissions survive updates.
+
+**Linux.** `scripts/tether cua "$T" doctor` says what works; believe it over this paragraph.
+X11 works. On KDE Plasma Wayland, upstream calls support experimental: the installer turns on
+exact window capture (`cua-driver kwin-capture on`), so listing, seeing and activating windows
+work, and so do actions through the accessibility tree in apps that expose one. Raw mouse and
+keyboard input into KDE windows needs upstream's KWin helper, which is built on the machine as
+root and again after each KWin upgrade; without it such calls are refused with
+`foreground_unavailable`. See
+[platform support](https://cua.ai/docs/cua-driver/concepts/platform-support).
+
+### Using the desktop
+
+`tether cua "$T" ...` runs `cua-driver ...` on the target; arguments arrive unchanged, JSON
+included.
+
+```bash
+scripts/tether cua "$T" call list_windows
+scripts/tether cua "$T" call get_window_state '{"pid":844,"window_id":10725}' --screenshot-out-file shot.png
+scripts/tether scp "$T" target:shot.png ./
+scripts/tether cua "$T" call click '{"pid":844,"window_id":10725,"element_token":"..."}'
+scripts/tether cua "$T" call --text get_guide '{"topic":"overview"}'   # the driver's own guide
+scripts/tether cua "$T" mcp                                            # an MCP server over stdio
+```
+
+- If your agent speaks MCP, register `scripts/tether cua "$T" mcp` as a stdio server. It keeps one
+  session open, which the browser tools need; separate `call`s cannot share a browser binding.
+- Read the window before acting (`get_window_state`), act on an `element_token` from it, and read
+  again. The driver works in the background where the app allows it, so the user can keep working.
+- **Windows does not let a background program take the foreground**, so a click that needs the
+  window in front can be refused, or the window can stay behind (`bring_to_front` answers
+  `landed_on_target: false`). Prefer `element_token` actions, which need no foreground. For web
+  pages use the browser tools.
+- **Password sheets, permission prompts and UAC are the user's to answer.** Tell the user; do not
+  look for a way around them.
+
+### The user's own browser
+
+The driver can always drive a separate browser of its own. With `--signed-in-browser` it may also
+attach to the Chrome, Edge or Brave the user is running, with every account signed in there, so
+turn it on only when the user agreed to that. Over MCP: `browser_prepare` with
+`{"strategy":{"kind":"existing_profile"}}` and the window, then `get_browser_state`, then the page
+tools. If remote debugging is off in that browser, the driver opens
+`chrome://inspect/#remote-debugging` (`edge://`, `brave://`), turns it on, and restores it when the
+last session ends; if the user turned it on, it stays on. On macOS 27 and later, attaching to
+Chrome or Edge also needs Full Disk Access for `/Applications/CuaDriver.app`. To take the
+permission back: `tether desktop "$T" uninstall`, then install again without the option.
+
+## Step 7: using the shell
 
 ```bash
 scripts/tether ssh "$T" 'uname -a'                     # one command
@@ -334,37 +429,11 @@ scripts/tether ssh "$T" 'sudo -n launchctl print system/agent-tether | head -20'
 scripts/tether ssh "$T" 'Get-ScheduledTask agent-tether | Select TaskName,State; Get-ScheduledTaskInfo agent-tether'  # Windows
 ```
 
-## GUI control (only if the user asked for it)
-
-Do not reimplement anything. Use your own computer-use feature and its driver; for Hermes that
-is the `computer_use` toolset, which speaks MCP over stdio to **cua-driver**
-([Hermes docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use),
-[trycua/cua](https://github.com/trycua/cua)). Other agents: their equivalent. The tether only
-adds two things:
-
-1. **The driver must run inside the signed-in desktop session**, not in the tether service:
-   - Windows: the S4U task runs in session 0, which has no desktop. cua's own fix: from the
-     signed-in desktop run `cua-driver autostart enable` and `cua-driver autostart kick` (an
-     Interactive at-logon task in the user's session), then talk to it from the SSH side with
-     `cua-driver mcp --socket \\.\pipe\cua-driver`. Someone must be signed in (or a
-     disconnected session must exist). See https://cua.ai/docs/how-to-guides/driver/windows-ssh .
-   - macOS: the driver runs as the user's GUI app (CuaDriver.app, a LaunchAgent-style
-     process), and Accessibility plus Screen Recording must be granted by hand once in System
-     Settings. Do initial consent at the Mac itself, not over SSH.
-   - Linux: needs the user's graphical session. X11 works. On GNOME/KDE Wayland, input
-     injection has been unreliable: trycua/cua#1982 (published binary lacked the
-     `portal-libei` backend; still open) and umbrella #2004; later work added a portal
-     variant and libei input (PRs #2111, #2112), but trycua/cua#3972 (Sep 2026) reports KDE
-     Plasma Wayland input still refused. Run `cua-driver doctor` on the target and believe
-     it over this paragraph.
-2. **Reaching it over the tether**: register an MCP stdio server whose command is the SSH
-   transport, e.g. `scripts/tether ssh "$T" cua-driver mcp` (Windows:
-   `scripts/tether ssh "$T" cua-driver.exe mcp --socket \\.\pipe\cua-driver`). cua documents
-   this pattern for plain SSH (https://cua.ai/docs/cua-driver/guides/vms-and-remote); through
-   the tether it is **unverified**, so test it and tell the user. Use the full path to
-   `cua-driver` if it is not on the session's minimal PATH.
-
 ## Uninstall
+
+Remove the desktop driver first, while you still have the shell:
+`scripts/tether desktop "$T" uninstall` (it runs cua-driver's own uninstaller;
+macOS keeps the two permissions until the user removes them in System Settings).
 
 Before removing it remotely, tell the user: "I am connected through the service I am about
 to remove, so my connection will drop in the middle. That is expected. Afterwards you can check
@@ -427,6 +496,10 @@ Then clean up your side: `scripts/tether forget "$T"` (deletes the keys and addr
 
 ## Troubleshooting
 
+- **`tether cua`: no daemon, or `SERVICE=stopped`.** Rerun `tether desktop "$T"`; if it still does
+  not start, `tether cua "$T" doctor`. `SERVICE=waiting for sign-in` needs the user to sign in.
+- **`tether cua` lists no windows, or has no screenshot, on macOS.** A permission is missing: see
+  "macOS permissions" in Step 6.
 - **`tether check`: ping with your key fails.** Target off, asleep, offline, or the service is
   not running. Ask the user to look at the status command for her OS. Public DERP relays are
   rate-limited and best effort; retry after a minute.
@@ -463,6 +536,8 @@ Then clean up your side: `scripts/tether forget "$T"` (deletes the keys and addr
 - Your `$T` directory holds all three (address, client key, SSH key): protect it. To revoke
   access, uninstall, or reinstall with new keys.
 - With "privileged" on, your keys are admin keys for that machine.
+- With the desktop driver on, your keys also show and drive whatever is on the signed-in screen;
+  with `--signed-in-browser`, the accounts in that browser too.
 - tailcat is a Tailscale project but its README says: "Tailcat is free to use, but it comes
   with no API or CLI stability promises: the Go API, the CLI flags and output, and the wire
   format may all change. The public rate-limited Tailcat DERP relays have no uptime SLAs or
